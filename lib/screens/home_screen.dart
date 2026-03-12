@@ -4,9 +4,11 @@ import 'package:provider/provider.dart';
 import '../core/constants/app_colors.dart';
 import '../models/capture_model.dart';
 import '../providers/capture_provider.dart';
+import '../providers/auth_provider.dart';
 import '../widgets/capture_counter.dart';
 import '../widgets/scan_button.dart';
 import 'scanner_screen.dart';
+import 'login_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -36,9 +38,9 @@ class _HomeScreenState extends State<HomeScreen> {
   // ─── Navigation ────────────────────────────────────────────────────────────
 
   void _openScanner() {
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (_) => const ScannerScreen()));
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const ScannerScreen()),
+    );
   }
 
   // ─── Build ─────────────────────────────────────────────────────────────────
@@ -69,16 +71,18 @@ class _HomeScreenState extends State<HomeScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'QR Capture',
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  color: AppColors.textPrimary,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.5,
+              Consumer<AuthProvider>(
+                builder: (_, auth, __) => Text(
+                  'Hello, ${auth.user?.name.split(' ').first ?? 'there'} 👋',
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.3,
+                      ),
                 ),
               ),
               const Text(
-                'Scanner & History',
+                'Scan & capture QR codes',
                 style: TextStyle(
                   color: AppColors.textSecondary,
                   fontSize: 13,
@@ -88,6 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
           const Spacer(),
+          // Delete all button
           Consumer<CaptureProvider>(
             builder: (_, provider, __) => IconActionButton(
               icon: Icons.delete_outline_rounded,
@@ -98,7 +103,144 @@ class _HomeScreenState extends State<HomeScreen> {
               activeColor: AppColors.error,
             ),
           ),
+          const SizedBox(width: 8),
+          // User avatar + logout
+          Consumer<AuthProvider>(
+            builder: (_, auth, __) => GestureDetector(
+              onTap: () => _showProfileSheet(context, auth),
+              child: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  gradient: AppColors.primaryGradient,
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(
+                      color: AppColors.primary.withOpacity(0.3),
+                      blurRadius: 8,
+                      spreadRadius: 1,
+                    ),
+                  ],
+                ),
+                child: Center(
+                  child: Text(
+                    auth.user?.initials ?? '?',
+                    style: const TextStyle(
+                      color: Colors.black,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ],
+      ),
+    );
+  }
+
+  void _showProfileSheet(BuildContext context, AuthProvider auth) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppColors.cardBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 40,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 24),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            // Avatar
+            Container(
+              width: 70,
+              height: 70,
+              decoration: BoxDecoration(
+                gradient: AppColors.primaryGradient,
+                shape: BoxShape.circle,
+              ),
+              child: Center(
+                child: Text(
+                  auth.user?.initials ?? '?',
+                  style: const TextStyle(
+                    color: Colors.black,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 26,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              auth.user?.name ?? '',
+              style: const TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              auth.user?.email ?? '',
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 13,
+              ),
+            ),
+            const SizedBox(height: 28),
+            const Divider(color: AppColors.surface),
+            const SizedBox(height: 16),
+            // Logout button
+            GestureDetector(
+              onTap: () async {
+                Navigator.pop(context);
+                await auth.logout();
+                if (mounted) {
+                  Navigator.of(context).pushAndRemoveUntil(
+                    MaterialPageRoute(builder: (_) => const LoginScreen()),
+                    (_) => false,
+                  );
+                }
+              },
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                decoration: BoxDecoration(
+                  color: AppColors.error.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.error.withOpacity(0.3)),
+                ),
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.logout_rounded,
+                        color: AppColors.error, size: 20),
+                    SizedBox(width: 8),
+                    Text(
+                      'Sign Out',
+                      style: TextStyle(
+                        color: AppColors.error,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
       ),
     );
   }
@@ -113,16 +255,12 @@ class _HomeScreenState extends State<HomeScreen> {
         decoration: InputDecoration(
           hintText: 'Search scans…',
           hintStyle: const TextStyle(color: AppColors.textSecondary),
-          prefixIcon: const Icon(
-            Icons.search_rounded,
-            color: AppColors.textSecondary,
-          ),
+          prefixIcon:
+              const Icon(Icons.search_rounded, color: AppColors.textSecondary),
           suffixIcon: _searchQuery.isNotEmpty
               ? IconButton(
-                  icon: const Icon(
-                    Icons.clear_rounded,
-                    color: AppColors.textSecondary,
-                  ),
+                  icon: const Icon(Icons.clear_rounded,
+                      color: AppColors.textSecondary),
                   onPressed: () {
                     _searchController.clear();
                     setState(() => _searchQuery = '');
@@ -135,10 +273,8 @@ class _HomeScreenState extends State<HomeScreen> {
             borderRadius: BorderRadius.circular(14),
             borderSide: BorderSide.none,
           ),
-          contentPadding: const EdgeInsets.symmetric(
-            vertical: 12,
-            horizontal: 16,
-          ),
+          contentPadding:
+              const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
         ),
       ),
     );
@@ -284,20 +420,16 @@ class _HomeScreenState extends State<HomeScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(color: AppColors.textSecondary),
-            ),
+            child: const Text('Cancel',
+                style: TextStyle(color: AppColors.textSecondary)),
           ),
           TextButton(
             onPressed: () {
               provider.clearAllCaptures();
               Navigator.pop(context);
             },
-            child: const Text(
-              'Clear',
-              style: TextStyle(color: AppColors.error),
-            ),
+            child:
+                const Text('Clear', style: TextStyle(color: AppColors.error)),
           ),
         ],
       ),
@@ -325,7 +457,10 @@ class _CaptureCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: AppColors.cardBackground,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.surface, width: 1),
+        border: Border.all(
+          color: AppColors.surface,
+          width: 1,
+        ),
       ),
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -342,26 +477,23 @@ class _CaptureCard extends StatelessWidget {
         ),
         subtitle: Text(
           _formatDate(capture.capturedAt),
-          style: const TextStyle(color: AppColors.textSecondary, fontSize: 11),
+          style: const TextStyle(
+            color: AppColors.textSecondary,
+            fontSize: 11,
+          ),
         ),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             IconButton(
-              icon: const Icon(
-                Icons.copy_rounded,
-                size: 18,
-                color: AppColors.textSecondary,
-              ),
+              icon: const Icon(Icons.copy_rounded,
+                  size: 18, color: AppColors.textSecondary),
               onPressed: onCopy,
               tooltip: 'Copy',
             ),
             IconButton(
-              icon: const Icon(
-                Icons.delete_outline_rounded,
-                size: 18,
-                color: AppColors.textSecondary,
-              ),
+              icon: const Icon(Icons.delete_outline_rounded,
+                  size: 18, color: AppColors.textSecondary),
               onPressed: onDelete,
               tooltip: 'Delete',
             ),
