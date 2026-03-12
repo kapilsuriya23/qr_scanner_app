@@ -1,6 +1,8 @@
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import '../models/capture_model.dart';
 import '../services/storage_service.dart';
+import '../services/gallery_service.dart';
 import '../services/qr_scanner_service.dart';
 import '../services/camera_service.dart';
 
@@ -8,46 +10,37 @@ enum AppState { idle, scanning, processing, error }
 
 class CaptureProvider extends ChangeNotifier {
   final StorageService _storage = StorageService.instance;
+  final GalleryService _gallery = GalleryService.instance;
   final QRScannerService _scanner = QRScannerService.instance;
   final CameraService _camera = CameraService.instance;
-
-  // ─── State ─────────────────────────────────────────────────────────────────
 
   List<CaptureModel> _captures = [];
   AppState _appState = AppState.idle;
   String? _errorMessage;
-  CaptureModel? _lastCapture;
-  bool _torchOn = false;
   bool _hasPermission = false;
-
-  // ─── Getters ───────────────────────────────────────────────────────────────
+  bool _justSaved = false;
+  bool _isProcessing = false;
 
   List<CaptureModel> get captures => List.unmodifiable(_captures);
   AppState get appState => _appState;
   String? get errorMessage => _errorMessage;
-  CaptureModel? get lastCapture => _lastCapture;
-  bool get torchOn => _torchOn;
   bool get hasPermission => _hasPermission;
   bool get isScanning => _appState == AppState.scanning;
   int get captureCount => _captures.length;
+  bool get justSaved => _justSaved;
 
-  // ─── Initialisation ────────────────────────────────────────────────────────
+  // ─── Init ──────────────────────────────────────────────────────────────────
 
   Future<void> initialise() async {
     await _storage.init();
-    await _loadCaptures();
+    _captures = await _storage.loadCaptures();
     await _requestCameraPermission();
+    notifyListeners();
   }
 
   Future<void> _requestCameraPermission() async {
     final status = await _camera.requestPermission();
     _hasPermission = status == CameraPermissionStatus.granted;
-    notifyListeners();
-  }
-
-  Future<void> _loadCaptures() async {
-    _captures = await _storage.loadCaptures();
-    notifyListeners();
   }
 
   // ─── Scanning ──────────────────────────────────────────────────────────────
@@ -56,16 +49,13 @@ class CaptureProvider extends ChangeNotifier {
     if (!_hasPermission) {
       await _requestCameraPermission();
       if (!_hasPermission) {
-        _setError('Camera permission is required to scan QR codes.');
+        _setError('Camera permission is required.');
         return;
       }
     }
-
     _setState(AppState.scanning);
-    // listenForBarcodes only subscribes to events —
-    // MobileScanner widget manages camera start/stop automatically
     _scanner.listenForBarcodes(
-      onDetected: _onQRDetected,
+      onDetected: onQRDetected,
       onError: _setError,
     );
   }
@@ -77,18 +67,45 @@ class CaptureProvider extends ChangeNotifier {
 
   Future<void> toggleTorch() async {
     await _scanner.toggleTorch();
-    _torchOn = !_torchOn;
     notifyListeners();
   }
 
-  // ─── Capture management ────────────────────────────────────────────────────
+  // ─── QR detected → image bytes arrive → save to gallery ───────────────────
 
-  Future<void> addCapture(CaptureModel capture) async {
-    _captures.insert(0, capture);
-    _lastCapture = capture;
-    notifyListeners();
-    await _storage.saveCapture(capture);
+  /// [imageBytes] comes directly from BarcodeCapture.image (returnImage: true).
+  /// No separate captureFrame() call needed.
+  Future<void> onQRDetected(Uint8List imageBytes) async {
+    if (_isProcessing) return;
+    _isProcessing = true;
+    _setState(AppState.processing);
+
+    try {
+      final savedPath = await _gallery.saveImageToGallery(imageBytes);
+
+      if (savedPath != null) {
+        final capture = CaptureModel.fromImagePath(savedPath);
+        _captures.insert(0, capture);
+        _justSaved = true;
+        await _storage.saveCapture(capture);
+        notifyListeners();
+
+        Future.delayed(const Duration(milliseconds: 2500), () {
+          _justSaved = false;
+          notifyListeners();
+        });
+      } else {
+        _setError('Failed to save image to gallery.');
+      }
+    } catch (e) {
+      debugPrint('CaptureProvider.onQRDetected error: $e');
+      _setError('Could not save image.');
+    }
+
+    _isProcessing = false;
+    _setState(AppState.scanning);
   }
+
+  // ─── Manage ────────────────────────────────────────────────────────────────
 
   Future<void> deleteCapture(String id) async {
     _captures.removeWhere((c) => c.id == id);
@@ -98,38 +115,16 @@ class CaptureProvider extends ChangeNotifier {
 
   Future<void> clearAllCaptures() async {
     _captures.clear();
-    _lastCapture = null;
     notifyListeners();
-    await _storage.clearAllCaptures();
+    await _storage.clearAll();
   }
 
-  void dismissLastCapture() {
-    _lastCapture = null;
+  void dismissSavedToast() {
+    _justSaved = false;
     notifyListeners();
   }
 
-  // ─── Filtering ─────────────────────────────────────────────────────────────
-
-  List<CaptureModel> getByType(CaptureType type) =>
-      _captures.where((c) => c.type == type).toList();
-
-  List<CaptureModel> search(String query) {
-    final q = query.toLowerCase();
-    return _captures
-        .where(
-          (c) =>
-              c.rawValue.toLowerCase().contains(q) ||
-              c.typeLabel.toLowerCase().contains(q),
-        )
-        .toList();
-  }
-
-  // ─── Private helpers ───────────────────────────────────────────────────────
-
-  void _onQRDetected(CaptureModel capture) {
-    _setState(AppState.processing);
-    addCapture(capture).then((_) => _setState(AppState.scanning));
-  }
+  // ─── Private ───────────────────────────────────────────────────────────────
 
   void _setState(AppState state) {
     _appState = state;
@@ -145,7 +140,8 @@ class CaptureProvider extends ChangeNotifier {
 
   @override
   void dispose() {
-    _scanner.dispose();
+    // ignore: discarded_futures
+    _scanner.cleanUp();
     super.dispose();
   }
 }

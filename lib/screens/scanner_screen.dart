@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:provider/provider.dart';
 import '../core/constants/app_colors.dart';
-import '../models/capture_model.dart';
 import '../providers/capture_provider.dart';
 import '../services/qr_scanner_service.dart';
 import '../widgets/scanner_overlay.dart';
@@ -20,17 +19,14 @@ class ScannerScreen extends StatefulWidget {
 class _ScannerScreenState extends State<ScannerScreen>
     with WidgetsBindingObserver {
   final QRScannerService _scannerService = QRScannerService.instance;
-
   bool _torchOn = false;
-  bool _isProcessing = false;
-  CaptureModel? _lastCapture;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    _startScanning();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _startScanning());
   }
 
   @override
@@ -50,23 +46,12 @@ class _ScannerScreenState extends State<ScannerScreen>
     }
   }
 
-  // ─── Scanner ───────────────────────────────────────────────────────────────
-
   void _startScanning() {
-    // Just listen to barcode events — MobileScanner widget starts the camera automatically
+    final provider = context.read<CaptureProvider>();
     _scannerService.listenForBarcodes(
-      onDetected: (capture) {
-        if (_isProcessing) return;
-        _isProcessing = true;
+      onDetected: (imageBytes) async {
         HapticFeedback.mediumImpact();
-
-        final provider = context.read<CaptureProvider>();
-        provider.addCapture(capture);
-        setState(() => _lastCapture = capture);
-
-        Future.delayed(const Duration(milliseconds: 1800), () {
-          if (mounted) setState(() => _isProcessing = false);
-        });
+        await provider.onQRDetected(imageBytes);
       },
       onError: (e) {
         if (mounted) {
@@ -83,8 +68,6 @@ class _ScannerScreenState extends State<ScannerScreen>
     setState(() => _torchOn = !_torchOn);
   }
 
-  // ─── Build ─────────────────────────────────────────────────────────────────
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -93,12 +76,11 @@ class _ScannerScreenState extends State<ScannerScreen>
         children: [
           // Camera preview
           Positioned.fill(
-            child: MobileScanner(
-              controller: _scannerService.controller,
-            ),
+            child: MobileScanner(controller: _scannerService.controller),
           ),
 
-          ScannerOverlay(isScanning: !_isProcessing, scanAreaSize: 350),
+          // Dark overlay + corner brackets
+          const ScannerOverlay(scanAreaSize: 300),
 
           // Top bar
           SafeArea(child: _buildTopBar()),
@@ -111,19 +93,32 @@ class _ScannerScreenState extends State<ScannerScreen>
             child: _buildBottomPanel(),
           ),
 
-          // Scan result toast
-          if (_lastCapture != null)
-            Positioned(
-              top: MediaQuery.of(context).padding.top + 70,
-              left: 20,
-              right: 20,
-              child: _ScanResultToast(
-                capture: _lastCapture!,
-                onDismiss: () => setState(() => _lastCapture = null),
-                onCopy: () => Clipboard.setData(
-                    ClipboardData(text: _lastCapture!.rawValue)),
-              ),
-            ),
+          // "Saved to Gallery" toast
+          Consumer<CaptureProvider>(
+            builder: (_, provider, __) {
+              if (!provider.justSaved) return const SizedBox.shrink();
+              return Positioned(
+                top: MediaQuery.of(context).padding.top + 70,
+                left: 20,
+                right: 20,
+                child: _SavedToast(onDismiss: provider.dismissSavedToast),
+              );
+            },
+          ),
+
+          // White flash on processing
+          Consumer<CaptureProvider>(
+            builder: (_, provider, __) {
+              if (provider.appState != AppState.processing) {
+                return const SizedBox.shrink();
+              }
+              return Positioned.fill(
+                child: IgnorePointer(
+                  child: Container(color: Colors.white.withOpacity(0.3)),
+                ),
+              );
+            },
+          ),
         ],
       ),
     );
@@ -167,10 +162,7 @@ class _ScannerScreenState extends State<ScannerScreen>
         gradient: LinearGradient(
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
-          colors: [
-            Colors.black.withOpacity(0.85),
-            Colors.transparent,
-          ],
+          colors: [Colors.black.withOpacity(0.85), Colors.transparent],
         ),
       ),
       child: Column(
@@ -178,27 +170,19 @@ class _ScannerScreenState extends State<ScannerScreen>
           Consumer<CaptureProvider>(
             builder: (_, provider, __) => CaptureCounter(
               count: provider.captureCount,
-              label: 'Captured',
+              label: 'Saved',
             ),
           ),
           const SizedBox(height: 20),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              ScanButton(
-                isScanning: !_isProcessing,
-                size: 72,
-                onPressed: () => Navigator.pop(context),
-              ),
-            ],
+          ScanButton(
+            isScanning: true,
+            size: 72,
+            onPressed: () => Navigator.pop(context),
           ),
           const SizedBox(height: 10),
           const Text(
             'Tap to stop scanning',
-            style: TextStyle(
-              color: AppColors.textSecondary,
-              fontSize: 12,
-            ),
+            style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
           ),
         ],
       ),
@@ -206,85 +190,69 @@ class _ScannerScreenState extends State<ScannerScreen>
   }
 }
 
-// ─── Scan Result Toast ────────────────────────────────────────────────────────
+// ─── Saved Toast ──────────────────────────────────────────────────────────────
 
-class _ScanResultToast extends StatelessWidget {
-  final CaptureModel capture;
+class _SavedToast extends StatelessWidget {
   final VoidCallback onDismiss;
-  final VoidCallback onCopy;
-
-  const _ScanResultToast({
-    required this.capture,
-    required this.onDismiss,
-    required this.onCopy,
-  });
+  const _SavedToast({required this.onDismiss});
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedOpacity(
-      opacity: 1.0,
-      duration: const Duration(milliseconds: 300),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: AppColors.cardBackground,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.success.withOpacity(0.5)),
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.success.withOpacity(0.2),
-              blurRadius: 16,
-              spreadRadius: 2,
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: AppColors.cardBackground,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.success.withOpacity(0.5)),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.success.withOpacity(0.2),
+            blurRadius: 16,
+            spreadRadius: 2,
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: AppColors.success.withOpacity(0.15),
+              shape: BoxShape.circle,
             ),
-          ],
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.check_circle_rounded,
-                color: AppColors.success, size: 24),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    capture.typeLabel,
-                    style: const TextStyle(
-                      color: AppColors.success,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.5,
-                    ),
+            child: const Icon(Icons.check_rounded,
+                color: AppColors.success, size: 20),
+          ),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Saved to Gallery',
+                  style: TextStyle(
+                    color: AppColors.success,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
                   ),
-                  Text(
-                    capture.displayValue,
-                    style: const TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 13,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
+                ),
+                Text(
+                  'QR image saved to "QR Captures" album',
+                  style:
+                      TextStyle(color: AppColors.textSecondary, fontSize: 11),
+                ),
+              ],
             ),
-            IconButton(
-              icon: const Icon(Icons.copy_rounded,
-                  size: 18, color: AppColors.textSecondary),
-              onPressed: onCopy,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(),
-            ),
-            const SizedBox(width: 4),
-            IconButton(
-              icon: const Icon(Icons.close_rounded,
-                  size: 18, color: AppColors.textSecondary),
-              onPressed: onDismiss,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(),
-            ),
-          ],
-        ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close_rounded,
+                size: 16, color: AppColors.textSecondary),
+            onPressed: onDismiss,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(),
+          ),
+        ],
       ),
     );
   }
