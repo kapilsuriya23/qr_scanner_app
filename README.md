@@ -62,14 +62,17 @@ Provides iOS-style icons.
 ## 📂 Project Structure
 
 ```
+## 📂 Project Structure
+
+```
 QR_SCANNER_APP
 │
-├── ios
 ├── android
+├── ios
 ├── linux
 ├── macos
-├── windows
 ├── web
+├── windows
 ├── test
 │
 ├── lib
@@ -112,6 +115,8 @@ QR_SCANNER_APP
 │   └── main.dart
 │
 └── pubspec.yaml
+```
+
 ```
 
 ---
