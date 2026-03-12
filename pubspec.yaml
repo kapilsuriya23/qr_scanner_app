@@ -1,0 +1,51 @@
+name: qr_capture_scanner
+description: A cross-platform QR & barcode capture scanner with history.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+  flutter: ">=3.13.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # State management
+  provider: ^6.1.2
+
+  # QR / Barcode scanning
+  mobile_scanner: ^5.1.1
+
+  # Permissions
+  permission_handler: ^11.3.1
+
+  # Local storage
+  shared_preferences: ^2.3.1
+
+  # File paths
+  path_provider: ^2.1.3
+
+  # UI
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+  # App icon generator
+  flutter_launcher_icons: ^0.13.1
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/icon.png
+
+# Launcher icon configuration
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: assets/icon.png
+  min_sdk_android: 21
