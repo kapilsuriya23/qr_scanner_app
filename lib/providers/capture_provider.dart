@@ -62,7 +62,12 @@ class CaptureProvider extends ChangeNotifier {
     }
 
     _setState(AppState.scanning);
-    await _scanner.startScanning(onDetected: _onQRDetected, onError: _setError);
+    // listenForBarcodes only subscribes to events —
+    // MobileScanner widget manages camera start/stop automatically
+    _scanner.listenForBarcodes(
+      onDetected: _onQRDetected,
+      onError: _setError,
+    );
   }
 
   Future<void> stopScanning() async {

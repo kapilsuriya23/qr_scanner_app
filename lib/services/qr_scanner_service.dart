@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../models/capture_model.dart';
@@ -11,12 +12,19 @@ class QRScannerService {
   static final QRScannerService instance = QRScannerService._();
 
   MobileScannerController? _controller;
-  bool _isScanning = false;
-  String? _lastScannedValue;
-  DateTime? _lastScanTime;
+  StreamSubscription<BarcodeCapture>? _subscription;
 
-  // Debounce duration — avoids duplicate scans of the same code
-  static const _debounceDuration = Duration(milliseconds: 1500);
+  bool _isScanning = false;
+
+  // Tracks the value currently visible in the frame
+  String? _currentFrameValue;
+
+  // Tracks the last captured value — reset when frame goes empty
+  String? _lastCapturedValue;
+
+  // How long with no QR in frame before we consider camera "moved away"
+  static const _clearDelay = Duration(milliseconds: 800);
+  Timer? _clearTimer;
 
   // ─── Public API ────────────────────────────────────────────────────────────
 
@@ -34,7 +42,11 @@ class QRScannerService {
     OnScanError? onError,
   }) {
     _controller ??= _buildController();
-    _controller!.barcodes.listen(
+
+    // Cancel any previous subscription before reattaching
+    _subscription?.cancel();
+
+    _subscription = _controller!.barcodes.listen(
       (capture) => _handleCapture(capture, onDetected),
       onError: (e) {
         debugPrint('QRScannerService stream error: $e');
@@ -42,44 +54,7 @@ class QRScannerService {
       },
     );
     _isScanning = true;
-  }
-
-  /// Starts the scanner. Call [onDetected] for every new, debounced barcode.
-  Future<void> startScanning({
-    OnQRDetected? onDetected,
-    OnScanError? onError,
-  }) async {
-    if (_isScanning) return;
-
-    try {
-      _controller ??= _buildController();
-
-      _controller!.barcodes.listen(
-        (capture) => _handleCapture(capture, onDetected),
-        onError: (e) {
-          debugPrint('QRScannerService stream error: $e');
-          onError?.call('Scanner error: $e');
-        },
-      );
-
-      _isScanning = true;
-      debugPrint('QRScannerService: scanning started');
-    } catch (e) {
-      debugPrint('QRScannerService.startScanning error: $e');
-      onError?.call('Failed to start scanner: $e');
-    }
-  }
-
-  /// Stops the scanner and disposes the controller.
-  Future<void> stopScanning() async {
-    if (!_isScanning) return;
-    try {
-      await _controller?.stop();
-      _isScanning = false;
-      debugPrint('QRScannerService: scanning stopped');
-    } catch (e) {
-      debugPrint('QRScannerService.stopScanning error: $e');
-    }
+    debugPrint('QRScannerService: listening for barcodes');
   }
 
   /// Toggles the device torch / flashlight.
@@ -91,16 +66,21 @@ class QRScannerService {
     }
   }
 
-  /// Switches between front and back camera.
-  Future<void> switchCamera() async {
+  /// Stops the camera stream.
+  Future<void> stopScanning() async {
     try {
-      await _controller?.switchCamera();
+      _clearTimer?.cancel();
+      await _subscription?.cancel();
+      _subscription = null;
+      await _controller?.stop();
+      _isScanning = false;
+      debugPrint('QRScannerService: stopped');
     } catch (e) {
-      debugPrint('QRScannerService.switchCamera error: $e');
+      debugPrint('QRScannerService.stopScanning error: $e');
     }
   }
 
-  /// Pauses scanning (e.g., while processing a result).
+  /// Pauses camera (e.g. app backgrounded).
   Future<void> pauseScanning() async {
     try {
       await _controller?.stop();
@@ -109,7 +89,7 @@ class QRScannerService {
     }
   }
 
-  /// Resumes scanning after a pause.
+  /// Resumes camera after pause.
   Future<void> resumeScanning() async {
     try {
       await _controller?.start();
@@ -120,18 +100,22 @@ class QRScannerService {
 
   /// Releases all resources.
   Future<void> dispose() async {
+    _clearTimer?.cancel();
+    await _subscription?.cancel();
+    _subscription = null;
     await _controller?.dispose();
     _controller = null;
     _isScanning = false;
-    _lastScannedValue = null;
-    _lastScanTime = null;
+    _currentFrameValue = null;
+    _lastCapturedValue = null;
   }
 
   // ─── Private helpers ───────────────────────────────────────────────────────
 
   MobileScannerController _buildController() {
     return MobileScannerController(
-      detectionSpeed: DetectionSpeed.noDuplicates,
+      // Use normal speed so we get continuous frames including empty ones
+      detectionSpeed: DetectionSpeed.normal,
       facing: CameraFacing.back,
       torchEnabled: false,
     );
@@ -142,25 +126,37 @@ class QRScannerService {
     OnQRDetected? onDetected,
   ) {
     final barcodes = capture.barcodes;
-    if (barcodes.isEmpty) return;
 
-    final barcode = barcodes.first;
-    final rawValue = barcode.rawValue;
-    if (rawValue == null || rawValue.isEmpty) return;
+    // ── No QR in frame ──────────────────────────────────────────────────────
+    if (barcodes.isEmpty) {
+      _currentFrameValue = null;
 
-    // Debounce
-    final now = DateTime.now();
-    if (_lastScannedValue == rawValue &&
-        _lastScanTime != null &&
-        now.difference(_lastScanTime!) < _debounceDuration) {
+      // Start a timer — if no QR appears within _clearDelay,
+      // the camera has moved away and the same QR can be captured again
+      _clearTimer?.cancel();
+      _clearTimer = Timer(_clearDelay, () {
+        _lastCapturedValue = null;
+        debugPrint('QRScannerService: frame cleared — ready for next scan');
+      });
       return;
     }
 
-    _lastScannedValue = rawValue;
-    _lastScanTime = now;
+    // ── QR detected in frame ────────────────────────────────────────────────
+    final rawValue = barcodes.first.rawValue;
+    if (rawValue == null || rawValue.isEmpty) return;
+
+    // Cancel the clear timer — QR is still visible
+    _clearTimer?.cancel();
+    _currentFrameValue = rawValue;
+
+    // Skip if this exact QR was already captured and camera hasn't moved away
+    if (rawValue == _lastCapturedValue) return;
+
+    // New QR (or same QR after camera moved away) — capture it
+    _lastCapturedValue = rawValue;
 
     final captureModel = CaptureModel.fromScan(rawValue: rawValue);
-    debugPrint('QRScannerService: detected → ${captureModel.displayValue}');
+    debugPrint('QRScannerService: captured → ${captureModel.displayValue}');
     onDetected?.call(captureModel);
   }
 }

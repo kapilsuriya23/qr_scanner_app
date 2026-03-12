@@ -98,8 +98,7 @@ class _ScannerScreenState extends State<ScannerScreen>
             ),
           ),
 
-          // Scanner overlay — scanAreaSize increased to 300
-          ScannerOverlay(isScanning: !_isProcessing, scanAreaSize: 300),
+          ScannerOverlay(isScanning: !_isProcessing, scanAreaSize: 350),
 
           // Top bar
           SafeArea(child: _buildTopBar()),
