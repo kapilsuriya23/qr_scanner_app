@@ -3,8 +3,20 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
-// Passes the captured image bytes directly from the BarcodeCapture event
-typedef OnQRDetected = Future<void> Function(Uint8List imageBytes);
+/// Image bytes + screen dimensions so the provider can crop to the scan area.
+class QRCaptureData {
+  final Uint8List imageBytes;
+  final double screenWidth;
+  final double screenHeight;
+
+  const QRCaptureData({
+    required this.imageBytes,
+    required this.screenWidth,
+    required this.screenHeight,
+  });
+}
+
+typedef OnQRDetected = Future<void> Function(QRCaptureData data);
 typedef OnScanError = void Function(String message);
 
 class QRScannerService {
@@ -18,6 +30,10 @@ class QRScannerService {
   String? _lastCapturedValue;
   static const _clearDelay = Duration(milliseconds: 800);
   Timer? _clearTimer;
+
+  // Set by scanner_screen before scanning starts
+  double screenWidth = 390;
+  double screenHeight = 844;
 
   bool get isScanning => _isScanning;
 
@@ -84,13 +100,11 @@ class QRScannerService {
     _lastCapturedValue = null;
   }
 
-  // returnImage: true tells the controller to include the camera frame
-  // in every BarcodeCapture event as capture.image (Uint8List)
   MobileScannerController _buildController() => MobileScannerController(
         detectionSpeed: DetectionSpeed.normal,
         facing: CameraFacing.back,
         torchEnabled: false,
-        returnImage: true,
+        returnImage: true, // includes frame as capture.image
       );
 
   void _handleCapture(BarcodeCapture capture, OnQRDetected? onDetected) {
@@ -111,18 +125,20 @@ class QRScannerService {
     _clearTimer?.cancel();
     if (rawValue == _lastCapturedValue) return;
 
-    // Get the image that came with this detection event
     final imageBytes = capture.image;
     if (imageBytes == null) {
-      debugPrint('QRScannerService: no image in capture, skipping');
+      debugPrint('QRScannerService: no image bytes in capture');
       return;
     }
 
     _lastCapturedValue = rawValue;
-    debugPrint(
-        'QRScannerService: QR detected with image (${imageBytes.length} bytes)');
+    debugPrint('QRScannerService: detected — ${imageBytes.length} bytes');
 
     // ignore: discarded_futures
-    onDetected?.call(imageBytes);
+    onDetected?.call(QRCaptureData(
+      imageBytes: imageBytes,
+      screenWidth: screenWidth,
+      screenHeight: screenHeight,
+    ));
   }
 }

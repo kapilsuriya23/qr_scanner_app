@@ -47,11 +47,16 @@ class _ScannerScreenState extends State<ScannerScreen>
   }
 
   void _startScanning() {
+    // Pass actual screen size so crop math is accurate
+    final size = MediaQuery.of(context).size;
+    _scannerService.screenWidth = size.width;
+    _scannerService.screenHeight = size.height;
+
     final provider = context.read<CaptureProvider>();
     _scannerService.listenForBarcodes(
-      onDetected: (imageBytes) async {
+      onDetected: (data) async {
         HapticFeedback.mediumImpact();
-        await provider.onQRDetected(imageBytes);
+        await provider.onQRDetected(data);
       },
       onError: (e) {
         if (mounted) {
@@ -74,12 +79,12 @@ class _ScannerScreenState extends State<ScannerScreen>
       backgroundColor: Colors.black,
       body: Stack(
         children: [
-          // Camera preview
+          // Full-screen camera preview
           Positioned.fill(
             child: MobileScanner(controller: _scannerService.controller),
           ),
 
-          // Dark overlay + corner brackets
+          // Dark overlay with transparent 300×300 scan window
           const ScannerOverlay(scanAreaSize: 300),
 
           // Top bar
@@ -106,7 +111,7 @@ class _ScannerScreenState extends State<ScannerScreen>
             },
           ),
 
-          // White flash on processing
+          // White flash when processing
           Consumer<CaptureProvider>(
             builder: (_, provider, __) {
               if (provider.appState != AppState.processing) {

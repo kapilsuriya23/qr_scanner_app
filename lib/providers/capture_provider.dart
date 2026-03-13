@@ -5,6 +5,7 @@ import '../services/storage_service.dart';
 import '../services/gallery_service.dart';
 import '../services/qr_scanner_service.dart';
 import '../services/camera_service.dart';
+import '../core/utils/image_crop_util.dart';
 
 enum AppState { idle, scanning, processing, error }
 
@@ -13,6 +14,9 @@ class CaptureProvider extends ChangeNotifier {
   final GalleryService _gallery = GalleryService.instance;
   final QRScannerService _scanner = QRScannerService.instance;
   final CameraService _camera = CameraService.instance;
+
+  // The scan frame size in logical pixels — must match ScannerOverlay
+  static const double scanAreaSize = 300.0;
 
   List<CaptureModel> _captures = [];
   AppState _appState = AppState.idle;
@@ -70,17 +74,25 @@ class CaptureProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ─── QR detected → image bytes arrive → save to gallery ───────────────────
+  // ─── QR detected → crop to scan area → save to gallery ────────────────────
 
-  /// [imageBytes] comes directly from BarcodeCapture.image (returnImage: true).
-  /// No separate captureFrame() call needed.
-  Future<void> onQRDetected(Uint8List imageBytes) async {
+  Future<void> onQRDetected(QRCaptureData data) async {
     if (_isProcessing) return;
     _isProcessing = true;
     _setState(AppState.processing);
 
     try {
-      final savedPath = await _gallery.saveImageToGallery(imageBytes);
+      // Crop the full camera frame down to just the scan area square
+      final croppedBytes = await cropToScanArea(
+        rawBytes: data.imageBytes,
+        scanAreaSize: scanAreaSize,
+        screenWidth: data.screenWidth,
+        screenHeight: data.screenHeight,
+      );
+
+      final bytesToSave = croppedBytes ?? data.imageBytes; // fallback to full
+
+      final savedPath = await _gallery.saveImageToGallery(bytesToSave);
 
       if (savedPath != null) {
         final capture = CaptureModel.fromImagePath(savedPath);
